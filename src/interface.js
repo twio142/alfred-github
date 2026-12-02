@@ -975,29 +975,38 @@ class Interface {
    * Issue/PR/release counts for the repo menu, which lists leave out. A missing
    * row is fetched in the background and the menu reruns (up to 10 times, via
    * `details_pending`, which Alfred passes back on rerun) until it lands.
+   * Without `rerun` the row is still fetched, but only shows on the next visit:
+   * a menu reached through an `action` must not rerun, as the rerun would
+   * repeat that action.
    * @param {string} id
+   * @param {boolean} rerun
    * @returns {object} the cached counts, or {} while they're being fetched
    */
-  #repoDetails(id) {
+  #repoDetails(id, rerun = true) {
     const [pendingId, tries] = (process.env.details_pending || '').split(':');
     const waiting = pendingId === id;
     const { data } = this.#Cache.requestDeferred('REPO_DETAILS', { id }, !waiting);
     if (data)
       return data;
     const n = waiting ? Number(tries) + 1 : 0;
-    if (n < 10) {
+    if (rerun && n < 10) {
       this.Workflow.rerun = 0.5;
       this.Workflow.setVar('details_pending', `${id}:${n}`);
     }
     return {};
   }
 
-  #repoMenu(repo) {
+  /**
+   * @param {object} repo
+   * @param {object} [details] counts already known, skipping `#repoDetails`
+   * @param {boolean} [rerun] passed on to `#repoDetails`
+   */
+  #repoMenu(repo, details, rerun = true) {
     if (!repo) {
       this.Workflow.warnEmpty('Repo Not Found.');
       return;
     }
-    repo = { ...repo, ...this.#repoDetails(repo.id) };
+    repo = { ...repo, ...(details ?? this.#repoDetails(repo.id, rerun)) };
     // An unknown count (still being fetched) shows the item without a number.
     const count = (n, noun) =>
       n === undefined ? undefined : `${n} ${noun}${n > 1 ? 's' : ''}`;
@@ -1329,7 +1338,9 @@ class Interface {
       try {
         const { data } = await this.#Cache.request('CREATE_REPO', options);
         this.#menuPath = ['main:', `-1:${data.id}`];
-        this.#repoMenu(data);
+        // A new repo has nothing to count, so there's nothing to wait for.
+        const none = { totalCount: 0 };
+        this.#repoMenu(data, { issues: none, pullRequests: none, releases: none });
       } catch (e) {
         console.error(e.message);
         this.Workflow.warnEmpty(`Error: ${e.message}`);
@@ -1342,7 +1353,9 @@ class Interface {
     try {
       const { data } = await this.#Cache.request('FORK_REPO', options);
       this.#menuPath = ['main:', `-1:${data.id}`];
-      this.#repoMenu(data);
+      // The fork may be an existing one with its own counts; fetch them for the
+      // next visit, but don't rerun this action.
+      this.#repoMenu(data, undefined, false);
     } catch (e) {
       console.error(e.message);
       this.Workflow.warnEmpty(`Error: ${e.message}`);

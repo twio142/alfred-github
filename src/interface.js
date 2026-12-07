@@ -1329,7 +1329,7 @@ class Interface {
           },
           shift: {
             subtitle: 'Open in browser',
-            arg: `https://github.com/new?name=${encodeURIComponent(input)}`,
+            arg: `${this.#Cache.baseUrl}/new?name=${encodeURIComponent(input)}`,
             variables: { execute: 'open_link' },
           },
         },

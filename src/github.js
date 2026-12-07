@@ -241,7 +241,7 @@ class GitHub {
       isPrivate,
       primaryLanguage: { name: language },
       pullRequests: {},
-      issues: { count: issuesCount },
+      issues: { totalCount: issuesCount },
       releases: {},
       updatedAt,
       stargazerCount,

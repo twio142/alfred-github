@@ -115,7 +115,10 @@ class Cache {
     id = Number.parseInt(id) || null;
     if (!this.#loggedIn())
       throw new Error('Not logged in.');
-    const data = await this.#GitHub.request(action, options);
+    const context = action === 'MY_NOTIFICATIONS'
+      ? { previous: this.requestCache(action, options).data }
+      : {};
+    const data = await this.#GitHub.request(action, options, context);
     if (Cache.#noCacheActions.includes(action)) {
       return { data };
     } else if (data) {

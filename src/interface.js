@@ -859,7 +859,7 @@ class Interface {
 
   #formatNotification(notification) {
     const { title, url, repo, updated_at, tag, thread_id, type, state } = notification;
-    const icon = ['Issue', 'PullRequest'].includes(type)
+    const icon = ['Issue', 'PullRequest'].includes(type) && state
       ? `${type.toLowerCase()}_${state}`
       : type.toLowerCase();
     this.Workflow.addItem({

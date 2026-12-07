@@ -49,9 +49,11 @@ class GitHub {
    *
    * @param {string} action
    * @param {object} options
+   * @param {object} context data from the cache, e.g. `previous` (the last
+   * result for this action), which is never sent to the API
    * @returns {Promise<object>} response
    */
-  async request(action, options = {}) {
+  async request(action, options = {}, context = {}) {
     let data;
     if (GitHub.#REST[action]) {
       const ACTION = GitHub.#REST[action];
@@ -69,7 +71,7 @@ class GitHub {
           data = data.items;
       }
       if (action === 'MY_NOTIFICATIONS') {
-        data = await Promise.all(data.map(d => this.#getNotifications(d)));
+        data = await this.#getNotifications(data, context.previous);
       } else if (['MY_GISTS', 'MY_STARRED_GISTS'].includes(action)) {
         data = GitHub.#tidyGists(data);
       } else if (action === 'MY_CODESPACES') {
@@ -138,64 +140,143 @@ class GitHub {
     return data;
   }
 
-  async #getNotifications(data) {
-    let {
+  /**
+   * Turns raw notifications into list items. The web URL is derived from the
+   * API URLs; Issue / PR states come from a single batched GraphQL query, and
+   * releases cost one REST call each for their tag. A thread whose
+   * `updated_at` matches the previous result is reused as is.
+   * @param {object[]} list raw `GET /notifications` items
+   * @param {object[]} previous the last resolved list, if cached
+   * @returns {Promise<object[]>}
+   */
+  async #getNotifications(list, previous = []) {
+    const known = new Map(
+      (Array.isArray(previous) ? previous : []).map(n => [
+        `${n.thread_id}@${n.updated_at}`,
+        n,
+      ]),
+    );
+    const items = list.map((raw) => {
+      const item = GitHub.#parseNotification(raw);
+      const hit = known.get(`${item.thread_id}@${item.updated_at}`);
+      // Reuse only a fully resolved entry, so a failed lookup is retried.
+      const resolved = item.needsState ? hit?.state : item.releasePath ? hit?.tag : hit;
+      if (resolved) {
+        Object.assign(item, { url: hit.url, state: hit.state, tag: hit.tag });
+        item.needsState = false;
+        item.releasePath = null;
+      }
+      return item;
+    });
+
+    await Promise.all([
+      this.#resolveStates(items.filter(i => i.needsState)),
+      ...items
+        .filter(i => i.releasePath)
+        .map(i => this.#resolveRelease(i)),
+    ]);
+
+    return items.map(({ needsState, releasePath, ...item }) => item);
+  }
+
+  static #parseNotification(raw) {
+    const {
       reason,
       id: thread_id,
       subject: { title, url, latest_comment_url, type },
-      repository: { full_name: repo },
+      repository: { full_name: repo, html_url: repoUrl },
       updated_at,
       unread,
-    } = data;
-    let html_url;
-    let state;
-    let tag;
-    let subject = data.subject;
-    latest_comment_url = latest_comment_url || url;
-    if (latest_comment_url) {
-      subject = (
-        await this.#Octokit.request(
-          `GET ${new URL(latest_comment_url).pathname}`,
-        )
-      ).data;
-    }
-    html_url = subject.html_url;
-    if (url && url !== latest_comment_url) {
-      subject = (await this.#Octokit.request(`GET ${new URL(url).pathname}`))
-        .data;
-    }
-    if (!html_url) {
-      html_url = (
-        await this.#Octokit.request(
-          `GET ${new URL(data.repository.url).pathname}`,
-        )
-      ).data.html_url;
-      if (type === 'Discussion')
-        html_url += '/discussions';
-    }
-    if (type === 'PullRequest') {
-      state = subject.merged_at ? 'merged' : subject.state;
-      tag = subject.number;
-    } else if (type === 'Issue') {
-      state = subject.state;
-      tag = subject.number;
-    } else if (type === 'Release') {
-      tag = subject.tag_name;
-    } else if (type === 'Discussion') {
-      tag = subject.number;
-    }
-    return {
+    } = raw;
+    const path = u => (u ? new URL(u).pathname : '');
+    const item = {
       reason,
       title,
-      url: html_url,
+      url: repoUrl,
       type,
       repo,
       updated_at,
       unread,
-      state,
-      tag,
+      state: undefined,
+      tag: undefined,
       thread_id,
+      needsState: false,
+      releasePath: null,
     };
+
+    const [, kind, id] = path(url).match(/\/(issues|pulls|commits|releases)\/([^/]+)$/) || [];
+    if (kind === 'issues' || kind === 'pulls') {
+      item.url = `${repoUrl}/${kind === 'pulls' ? 'pull' : 'issues'}/${id}`;
+      item.tag = Number(id);
+      item.needsState = true;
+      const [, from, commentId] = (latest_comment_url !== url
+        && path(latest_comment_url).match(/\/(issues|pulls)\/comments\/(\d+)$/)) || [];
+      if (from === 'issues')
+        item.url += `#issuecomment-${commentId}`;
+      else if (from === 'pulls')
+        item.url += `#discussion_r${commentId}`;
+    } else if (kind === 'commits') {
+      item.url = `${repoUrl}/commit/${id}`;
+    } else if (kind === 'releases') {
+      item.url = `${repoUrl}/releases`;
+      item.releasePath = path(url);
+    } else if (type === 'Discussion') {
+      item.url = `${repoUrl}/discussions`;
+    }
+    return item;
+  }
+
+  /**
+   * Fills in `state` for Issue / PR items with one aliased GraphQL query per
+   * 50 items. An item whose repository can't be read keeps `state` unset.
+   * @param {object[]} items
+   */
+  async #resolveStates(items) {
+    for (let i = 0; i < items.length; i += 50) {
+      const chunk = items.slice(i, i + 50);
+      const variables = {};
+      const defs = [];
+      const fields = [];
+      chunk.forEach(({ repo, tag }, j) => {
+        const [owner, name] = repo.split('/');
+        Object.assign(variables, { [`o${j}`]: owner, [`r${j}`]: name, [`k${j}`]: tag });
+        defs.push(`$o${j}: String!, $r${j}: String!, $k${j}: Int!`);
+        fields.push(
+          `n${j}: repository(owner: $o${j}, name: $r${j}) {
+            issueOrPullRequest(number: $k${j}) {
+              ... on Issue { issueState: state }
+              ... on PullRequest { prState: state }
+            }
+          }`,
+        );
+      });
+      let data;
+      try {
+        data = await this.#Octokit.graphql(
+          `query(${defs.join(', ')}) { ${fields.join('\n')} }`,
+          variables,
+        );
+      } catch (e) {
+        // Partial errors (a deleted or inaccessible repo) still carry data.
+        if (!e.data)
+          throw e;
+        data = e.data;
+      }
+      chunk.forEach((item, j) => {
+        const node = data?.[`n${j}`]?.issueOrPullRequest;
+        item.state = (node?.issueState || node?.prState)?.toLowerCase();
+      });
+    }
+  }
+
+  async #resolveRelease(item) {
+    try {
+      const { data } = await this.#Octokit.request(`GET ${item.releasePath}`);
+      item.url = data.html_url;
+      item.tag = data.tag_name;
+    } catch {
+      // A deleted release keeps the releases page as its link.
+    }
   }
 
   async #getTree({ repository }) {

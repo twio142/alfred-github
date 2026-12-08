@@ -546,7 +546,7 @@ const MY_ISSUES = [
   `
   query MyIssues($states: [IssueState!] = OPEN, $cursor: String, $first: Int!) {
     viewer {
-      issues(first: $first, orderBy: {field: UPDATED_AT, direction: DESC}, filterBy: {viewerSubscribed: true, states: $states}, after: $cursor) {
+      issues(first: $first, orderBy: {field: UPDATED_AT, direction: DESC}, filterBy: {states: $states}, after: $cursor) {
         nodes {
           ...queryIssue
         }

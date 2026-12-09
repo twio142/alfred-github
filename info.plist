@@ -73,7 +73,7 @@
 		</array>
 	</dict>
 	<key>createdby</key>
-	<string></string>
+	<string>twio142</string>
 	<key>description</key>
 	<string></string>
 	<key>disabled</key>
@@ -393,6 +393,6 @@ Inspired by and developed on the basis of [gharlan/alfred-github-workflow](https
 	<key>version</key>
 	<string>1.0.0</string>
 	<key>webaddress</key>
-	<string></string>
+	<string>https://github.com/twio142/alfred-github</string>
 </dict>
 </plist>
